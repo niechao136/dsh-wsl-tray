@@ -82,21 +82,30 @@ ICON_FILE = resource_path("icon.png")
 _WSL_CTX: tuple[str, str] | None = None
 
 
+# Windows: suppress the console window that would otherwise flash for every
+# wsl.exe invocation.  CREATE_NO_WINDOW works even for a --noconsole exe.
+_NO_WINDOW = 0
+if os.name == "nt":
+    _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+
 def wsl_bash(script: str, timeout: int = 60) -> subprocess.CompletedProcess:
     """Run a bash snippet inside a WSL distro, non-interactively."""
     cmd = ["wsl.exe"]
     if WSL_DISTRO:
         cmd += ["-d", WSL_DISTRO]
     cmd += ["-e", "bash", "-lc", script]
+    kwargs = dict(
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if os.name == "nt":
+        kwargs["creationflags"] = _NO_WINDOW
     try:
-        return subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            encoding="utf-8",
-            errors="replace",
-        )
+        return subprocess.run(cmd, **kwargs)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, -1, "", "timeout")
     except FileNotFoundError:
@@ -157,19 +166,44 @@ def get_url_file_mtime() -> str:
 
 
 def _wait_for_fresh_token(before: str, timeout: int = 45) -> str | None:
-    for _ in range(timeout):
-        after = get_url_file_mtime()
-        url = get_token_url()
-        if dsh_is_running() and url and after != before:
-            return url
-        time.sleep(1)
+    """Wait (inside a single WSL call) until dsh-url.txt is refreshed.
+
+    Doing the polling in bash rather than in Python means exactly one wsl.exe
+    process is spawned for the whole wait, instead of one per second.
+    """
+    url_file = dsh_url_file()
+    script = (
+        f'for i in $(seq 1 {timeout}); do '
+        f'  now=$(stat -c %Y "{url_file}" 2>/dev/null || echo 0); '
+        f'  if [ "$now" != "{before}" ] && [ "$now" != "0" ]; then '
+        f'    cat "{url_file}"; exit 0; '
+        f'  fi; '
+        f'  sleep 1; '
+        f'done; '
+        f'cat "{url_file}" 2>/dev/null'
+    )
+    # Allow a little more than the in-loop timeout for WSL cold start.
+    r = wsl_bash(script, timeout=timeout + 90)
+    url = r.stdout.strip().splitlines()[-1].strip() if r.stdout.strip() else ""
+    if url and TOKEN_RE.search(url):
+        return url
     return get_token_url()
+
+
+def _ensure_wsl_up() -> None:
+    """Warm up WSL if the VM is stopped, so later calls are fast.
+
+    Booting the distro takes several seconds; doing it once up-front (with a
+    generous timeout) avoids every subsequent call timing out.
+    """
+    wsl_bash("true", timeout=120)
 
 
 def start_dsh() -> str | None:
     """Start the DSH systemd user service and wait for a fresh token URL."""
+    _ensure_wsl_up()
     before = get_url_file_mtime()
-    wsl_bash(f"systemctl --user start {DSH_SERVICE} 2>/dev/null || true")
+    wsl_bash(f"systemctl --user start {DSH_SERVICE} 2>/dev/null || true", timeout=120)
     return _wait_for_fresh_token(before)
 
 
@@ -180,8 +214,9 @@ def stop_dsh() -> None:
 
 def restart_dsh() -> str | None:
     """Restart via systemd; wait for the new token and return it."""
+    _ensure_wsl_up()
     before = get_url_file_mtime()
-    wsl_bash(f"systemctl --user restart {DSH_SERVICE} 2>/dev/null || true")
+    wsl_bash(f"systemctl --user restart {DSH_SERVICE} 2>/dev/null || true", timeout=120)
     return _wait_for_fresh_token(before)
 
 
