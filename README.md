@@ -121,16 +121,21 @@ windows\install-keepalive.bat
 
 WSL2 是一台真实的轻量虚拟机。默认情况下，当 WSL 里没有任何进程运行时，Windows 会在一小段闲置时间后**自动关闭这台 VM**，里面的一切（包括 systemd 和 DSH）随之停止。所以「关掉所有 WSL 终端 → DSH 断线」是默认行为，不是 bug。
 
-解决办法是让 WSL 里始终有一个进程存在：
+解决办法是让 WSL 里始终有一个进程存在。**必须两层都装**，因为它们的失败模式不同：
 
 | 层级 | 机制 | 作用 |
 |---|---|---|
-| WSL 内 | `wsl-keepalive.service`（`sleep infinity`） | 有进程在跑，VM 不会被判定为空闲 |
-| Windows 侧 | 启动文件夹的 `DSH-WSL-KeepAlive.vbs` | 登录时隐藏启动一个常驻 wsl 进程；即使 VM 曾被关闭也能重新唤醒并维持 |
+| Windows 侧（关键） | 启动文件夹的 `DSH-WSL-KeepAlive.vbs` → `wsl.exe -d Ubuntu --exec /bin/sleep infinity` | 让 **wsl.exe 自身常驻**，Windows 因此认为 WSL 仍在被使用，不会回收 VM |
+| WSL 内（辅助） | `wsl-keepalive.service`（`sleep infinity`） | VM 内保持一个进程；配合 linger，在 VM 启动后维持活跃状态 |
 
-两者都由安装脚本自动配置。装好后关闭所有终端窗口，DSH 仍然在线（已实测验证）。
+**这里有一个容易踩的坑**：必须用 `--exec` 而不是 `-e bash -lc "..."`。
 
-注意：`wsl --shutdown` 是强制关闭，会无视保活进程直接杀掉 VM——这是预期行为，执行后需要重新触发一次保活或重启托盘程序。
+- `wsl.exe -e bash -lc "sleep infinity"`：wsl.exe 启动 shell 后**自身会退出**，Windows 看不到 WSL 进程，VM 照样被回收。
+- `wsl.exe --exec /bin/sleep infinity`：wsl.exe **常驻不退出**，VM 才真正被"钉住"。
+
+两者都由安装脚本自动配置。装好后关闭所有终端窗口，DSH 仍然在线（已实测：关闭终端 90 秒后 WSL uptime 持续增长、DSH 保持 active）。
+
+注意：`wsl --shutdown` 是强制关闭，会无视保活进程直接杀掉 VM——这是预期行为。执行后保活进程消失，需要重新运行 `windows\install-keepalive.bat`（或重新登录 Windows）来恢复。
 
 **Q：为什么重启时会闪 cmd 窗口、而且等很久？**
 

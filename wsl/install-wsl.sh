@@ -83,8 +83,9 @@ loginctl enable-linger "$(whoami)" 2>/dev/null || echo "    (linger not availabl
 
 # --- Keep-alive service -------------------------------------------------
 # WSL2 is a VM that Windows auto-shuts-down once no WSL process remains.
-# A long-lived in-WSL process keeps it alive. This matters because closing all
-# terminal windows would otherwise stop the VM (and DSH with it).
+# This in-WSL process is a second layer of defence (the primary one is the
+# Windows-side launcher in windows/install-keepalive.bat, which keeps a
+# wsl.exe process attached -- see README for why both exist).
 KEEPALIVE_UNIT="$UNIT_DIR/wsl-keepalive.service"
 cat > "$KEEPALIVE_UNIT" <<'EOF'
 [Unit]
@@ -106,9 +107,13 @@ systemctl --user enable "$SERVICE_NAME" >/dev/null 2>&1 || true
 systemctl --user enable wsl-keepalive.service >/dev/null 2>&1 || true
 systemctl --user start wsl-keepalive.service 2>/dev/null || true
 
-echo "==> Enabled services:"
-echo "    $SERVICE_NAME (DSH)"
-echo "    wsl-keepalive.service (prevents WSL auto-shutdown)"
+# Verify the DSH unit really is enabled -- an earlier run can leave it
+# "active but disabled", in which case it will not come back after a reboot.
+if [ "$(systemctl --user is-enabled "$SERVICE_NAME" 2>/dev/null)" = "enabled" ]; then
+    echo "==> $SERVICE_NAME enabled (auto-starts with WSL)"
+else
+    echo "==> WARNING: $SERVICE_NAME is not enabled; run: systemctl --user enable $SERVICE_NAME"
+fi
 
 if [ "${DSH_NO_START:-0}" != "1" ]; then
     echo "==> Starting $SERVICE_NAME"

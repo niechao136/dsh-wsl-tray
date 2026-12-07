@@ -1,32 +1,47 @@
 @echo off
 REM Install the Windows-side WSL keep-alive helper.
 REM
-REM WHY: WSL2 is a real VM. When no WSL process is running, Windows shuts the VM
-REM down after a short idle period -- which kills DSH running inside it. Keeping
-REM one long-lived process alive inside WSL prevents that auto-shutdown, so DSH
-REM stays online even after you close every terminal window.
+REM WHY THIS IS NEEDED
+REM   WSL2 is a real (lightweight) VM. Once no WSL process remains, Windows
+REM   shuts the VM down after a short idle period -- taking systemd and DSH
+REM   with it. That is why "close every terminal -> DSH goes offline" happens
+REM   by default. Keeping one process attached to the VM prevents the
+REM   auto-shutdown, so DSH stays online.
 REM
-REM This creates a VBS launcher in the user's Startup folder. It runs
-REM `wsl -e bash -lc "exec sleep infinity"` with window mode 0 (hidden), so there
-REM is no console window flash and no admin rights are required.
+REM HOW IT WORKS
+REM   A VBS launcher in the user's Startup folder runs
+REM       wsl.exe -d <distro> --exec /bin/sleep infinity
+REM   with window mode 0 (hidden) and no wait.
+REM
+REM   The important detail is `--exec` rather than `-e bash -lc ...`:
+REM   with `--exec`, wsl.exe itself stays resident and keeps holding the VM
+REM   open. With `-e bash -lc`, wsl.exe exits as soon as the shell finishes,
+REM   Windows sees no WSL process, and the VM gets reclaimed anyway.
+REM
+REM No administrator rights are required.
 
 setlocal
+set "DISTRO=%~1"
+if "%DISTRO%"=="" set "DISTRO=Ubuntu"
+
 set "VBS=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\DSH-WSL-KeepAlive.vbs"
 
-echo [1/2] Writing keep-alive launcher:
+echo [1/2] Writing keep-alive launcher for distro "%DISTRO%":
 echo       %VBS%
 > "%VBS%" echo ' DSH WSL KeepAlive
->> "%VBS%" echo ' Starts a long-running WSL process with a hidden window (0 = hidden, False = don't wait).
->> "%VBS%" echo ' While any WSL process runs, Windows will not auto-shut-down the WSL2 VM,
->> "%VBS%" echo ' so DSH inside WSL stays online even after all terminals are closed.
+>> "%VBS%" echo ' Keeps a wsl.exe process permanently attached so the WSL2 VM
+>> "%VBS%" echo ' is not auto-shut-down, which would stop DSH running inside it.
+>> "%VBS%" echo ' --exec (not -e bash -lc) is required: wsl.exe must stay resident.
 >> "%VBS%" echo Set ws = CreateObject("WScript.Shell")
->> "%VBS%" echo ws.Run "wsl.exe -e bash -lc ""exec sleep infinity""", 0, False
+>> "%VBS%" echo ws.Run "wsl.exe -d %DISTRO% --exec /bin/sleep infinity", 0, False
 
-echo [2/2] Starting it now...
+echo [2/2] Starting it now (hidden window)...
 wscript.exe "%VBS%"
 
 echo.
-echo [OK] Keep-alive installed and started.
-echo      It will start automatically at every Windows logon.
-echo      To remove: delete the .vbs file above.
+echo [OK] Keep-alive installed and started for "%DISTRO%".
+echo      It starts automatically at every Windows logon.
+echo      To remove: delete the .vbs file shown above.
+echo.
+echo      Usage: install-keepalive.bat [DistroName]   (default: Ubuntu)
 endlocal
