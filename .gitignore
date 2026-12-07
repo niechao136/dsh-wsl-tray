@@ -1,0 +1,8 @@
+.venv/
+build/
+dist/
+*.spec
+tray.ico
+config.json
+__pycache__/
+*.pyc
